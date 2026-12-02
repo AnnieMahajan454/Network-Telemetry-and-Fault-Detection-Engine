@@ -1,4 +1,4 @@
-# Network Monitoring & Incident Detection Platform
+# Network Telemetry & Fault Detection Engine
 
 A distributed backend platform for monitoring network devices and servers:
 telemetry collection, automated failure detection, alerting, and incident
