@@ -1,0 +1,21 @@
+# Render Blueprint (https://render.com/docs/blueprint-spec): hosted demo of the API only.
+# No Celery worker/beat here (Render has no free background workers) and the SQLite file
+# in /tmp is wiped on every restart. See "Deployment Guide" in the README.
+services:
+  - type: web
+    name: network-telemetry-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ENV
+        value: demo
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        value: sqlite:////tmp/netmon.db
+      - key: RATE_LIMIT_DEFAULT
+        value: 60/minute
