@@ -16,8 +16,12 @@ management — exposed through a versioned REST API and WebSockets.
 > measured by running `pytest`, `ruff`, and `black` against this codebase,
 > and the full Docker Compose stack was run against real PostgreSQL and Redis.
 
+**Live API (Swagger UI): https://network-telemetry-api.onrender.com/docs**
+— free Render instance running the API only, on SQLite. It sleeps when idle (the first
+request can take ~1 minute) and its data resets on every restart. See
+[Deployment Guide](#deployment-guide) for what it does and doesn't include.
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/AnnieMahajan454/Network-Telemetry-and-Fault-Detection-Engine)
-— one-click demo of the API (Swagger UI at `/docs`); see [Deployment Guide](#deployment-guide) for what it does and doesn't include.
 
 ---
 
