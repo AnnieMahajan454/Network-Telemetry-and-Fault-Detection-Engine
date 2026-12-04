@@ -5,16 +5,19 @@ telemetry collection, automated failure detection, alerting, and incident
 management — exposed through a versioned REST API and WebSockets.
 
 [![CI](https://img.shields.io/badge/CI-GitHub_Actions-blue)](.github/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)](#testing)
+[![Coverage](https://img.shields.io/badge/coverage-99%25-brightgreen)](#testing)
 [![Python](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688)](https://fastapi.tiangolo.com/)
 
 > **Status note:** this is a from-scratch reference implementation, not a
 > battle-tested production system. The [Known Limitations](#known-limitations--honest-scope-notes)
 > section at the bottom is deliberately explicit about what's simplified.
-> All numbers above (75 tests, 95% coverage, lint/format clean) were
-> verified by actually running `pytest`, `ruff`, and `black` against this
-> codebase — not estimated.
+> All numbers in this README (98 tests, 99% coverage, lint/format clean) were
+> measured by running `pytest`, `ruff`, and `black` against this codebase,
+> and the full Docker Compose stack was run against real PostgreSQL and Redis.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/AnnieMahajan454/Network-Telemetry-and-Fault-Detection-Engine)
+— one-click demo of the API (Swagger UI at `/docs`); see [Deployment Guide](#deployment-guide) for what it does and doesn't include.
 
 ---
 
@@ -227,7 +230,7 @@ sequenceDiagram
         end
         Engine->>DB: update Device.status
     end
-    Note over Worker,WS: Live WebSocket push from the worker is NOT wired up yet<br/>(see Known Limitations) — clients currently need to poll<br/>GET /monitoring/devices/{id}/metrics/latest
+    Note over Worker,WS: Status changes found by the worker are NOT pushed to WebSocket clients yet<br/>(separate process, see Known Limitations). Samples ingested through<br/>POST /monitoring/devices/{id}/metrics ARE broadcast.
 ```
 
 ---
@@ -235,7 +238,7 @@ sequenceDiagram
 ## Folder Structure
 
 ```
-network-monitor/
+Network-Telemetry-and-Fault-Detection-Engine/
 ├── app/
 │   ├── core/            # config, security (JWT/hashing), logging, DI wiring
 │   ├── db/               # SQLAlchemy engine/session setup
@@ -247,12 +250,13 @@ network-monitor/
 │   ├── middleware/       # Rate limiting, request logging
 │   ├── workers/          # Celery app + scheduled tasks
 │   └── main.py           # FastAPI app factory / entrypoint
-├── tests/                 # pytest suite (unit + integration), 95% coverage
+├── tests/                 # pytest suite (unit + integration), 99% coverage
 ├── .github/workflows/     # GitHub Actions CI
 ├── Dockerfile
 ├── docker-compose.yml
 ├── requirements.txt
 ├── requirements-dev.txt
+├── render.yaml            # Render Blueprint for the hosted demo
 ├── pyproject.toml         # black/ruff/pytest/coverage config
 ├── .pre-commit-config.yaml
 ├── .env.example
@@ -266,10 +270,12 @@ network-monitor/
 ### Option A — Docker Compose (recommended)
 
 ```bash
-git clone <this-repo>
-cd network-monitor
+git clone https://github.com/AnnieMahajan454/Network-Telemetry-and-Fault-Detection-Engine.git
+cd Network-Telemetry-and-Fault-Detection-Engine
 cp .env.example .env      # edit SECRET_KEY and SMTP settings
 docker compose up --build
+# Postgres/Redis already running on the host? Pick other host ports:
+# POSTGRES_HOST_PORT=5437 REDIS_HOST_PORT=6380 docker compose up --build
 ```
 
 This starts: `api` (FastAPI on :8000), `worker` (Celery), `beat` (scheduler),
@@ -324,6 +330,7 @@ Full interactive documentation is auto-generated at `/docs` (Swagger) and
 | POST | `/auth/signup` | Register a new user |
 | POST | `/auth/login` | Authenticate, receive access + refresh tokens |
 | POST | `/auth/refresh` | Exchange a refresh token for a new access token |
+| GET | `/auth/me` | The current user |
 | POST | `/devices` | Register a device |
 | GET | `/devices` | List devices (filter by type/status, paginate, sort) |
 | GET | `/devices/{id}` | Get a single device |
@@ -332,12 +339,21 @@ Full interactive documentation is auto-generated at `/docs` (Swagger) and
 | POST | `/monitoring/devices/{id}/metrics` | Ingest a telemetry sample, run the alert engine |
 | GET | `/monitoring/devices/{id}/metrics` | Metric history for a device |
 | GET | `/monitoring/devices/{id}/metrics/latest` | Latest metric sample |
-| GET | `/alerts?device_id=` | Open alerts for a device |
+| GET | `/alerts?device_id=&status=` | Alerts on your devices (open by default) |
+| GET | `/incidents?status=` | List incidents |
+| GET | `/incidents/{id}` | Get a single incident |
+| POST | `/incidents/{id}/acknowledge` | Acknowledge an open incident |
 | POST | `/incidents/{id}/resolve` | Resolve an incident (and its alerts) |
 | GET | `/incidents/{id}/timeline` | Chronological event timeline |
-| WS | `/ws/device-status` | Device status push channel (not yet fed automatically — see Known Limitations) |
+| WS | `/ws/device-status?token=` | Device status push channel (fed by REST ingestion — see Known Limitations) |
 
-All endpoints except `/auth/*` and `/health` require a Bearer access token.
+All endpoints except `/auth/signup`, `/auth/login`, `/auth/refresh` and `/health` require a Bearer
+access token (the WebSocket takes it as the `token` query parameter, since browsers cannot set
+headers on a WebSocket). Login is the OAuth2 password flow (`username` = e-mail), so the
+**Authorize** button in Swagger UI works directly.
+
+**Roles:** `admin` sees every device; `operator` (the default at signup) manages its own devices
+and incidents; `viewer` is read-only.
 
 ---
 
@@ -352,10 +368,10 @@ black --check app tests --line-length 120
 **Actual results from this codebase, verified before writing this README:**
 
 ```
-75 passed in ~19s
-Coverage: 95% (app/)
+98 passed in ~30s
+Coverage: 99% (app/, 1095 statements, 1 missed)
 ruff: All checks passed!
-black: All done! 59 files unchanged.
+black: All done! 62 files would be left unchanged.
 ```
 
 The test suite is split by layer:
@@ -365,9 +381,11 @@ The test suite is split by layer:
   `test_alert_engine_service.py`) — uses a real in-memory SQLite session,
   no HTTP.
 - **API layer** (`test_api_*.py`) — full FastAPI `TestClient` requests,
-  including auth flows, pagination, and error responses.
+  including auth flows, RBAC, ownership scoping, pagination, the incident
+  lifecycle, WebSocket push, rate limiting and error responses.
 - **Workers** (`test_celery_tasks.py`) — Celery tasks invoked synchronously
-  (`.run()`) with the DB session and network probe mocked out.
+  (`.run()`) against the in-memory database, with the network probe and
+  SMTP mocked out.
 - **External I/O** (`test_probe_service.py`, `test_notification_service.py`)
   — ping and SMTP are mocked so tests are fast and don't depend on network
   access or a real mail server.
@@ -375,6 +393,21 @@ The test suite is split by layer:
 ---
 
 ## Deployment Guide
+
+### Hosted demo (Render, free tier)
+
+[render.yaml](render.yaml) is a Render Blueprint that runs the **API container only**,
+on SQLite in `/tmp`, with a generated `SECRET_KEY`. That is enough to try every endpoint
+from Swagger UI (push samples to `POST /monitoring/devices/{id}/metrics` to drive the
+alert engine), but it is a demo, not a deployment:
+
+- no Celery worker/beat (Render has no free background workers), so devices are not
+  pinged on a schedule;
+- the free instance sleeps after ~15 idle minutes and SQLite data is lost on restart.
+
+To deploy your own copy: Render dashboard → **New → Blueprint** → pick this repo.
+
+### Production
 
 1. Provision managed PostgreSQL and Redis (e.g. RDS + ElastiCache, or Cloud
    SQL + Memorystore).
@@ -407,30 +440,33 @@ production software. Specifically:
   access; the Docker Compose file grants this capability to the `worker`
   container only. Running the worker without it will cause every probe to
   report "unreachable."
-- **WebSocket broadcast is not connected to the monitoring pipeline yet.**
-  `/ws/device-status` and `ConnectionManager.broadcast()` exist and are
-  tested (a client can connect), but no code path currently calls
-  `broadcast()` when a device's status changes. This is also an
-  architectural gap, not just a missing line: Celery workers run in a
-  **separate process** from the FastAPI API process, so even calling
+- **WebSocket broadcast only covers REST ingestion.** When a sample pushed to
+  `POST /monitoring/devices/{id}/metrics` changes a device's status, the API
+  broadcasts a `device_status_changed` event to `/ws/device-status` (tested).
+  Status changes found by the scheduled Celery checks are **not** broadcast:
+  workers run in a **separate process** from the API, so calling
   `broadcast()` from a task would only reach an empty, worker-local
   `ConnectionManager` — not the clients connected to the API. Wiring this
   up for real requires the worker to publish status changes through Redis
   pub/sub, which the API process subscribes to and then broadcasts to its
   own local WebSocket connections. Until that's built, clients should poll
-  `GET /monitoring/devices/{id}/metrics/latest`. This is the same
+  `GET /monitoring/devices/{id}/metrics/latest` for worker-checked devices. This is the same
   underlying fix needed for multi-replica scaling below, so it's worth
   doing once, correctly.
-- **No RBAC enforcement on most routes yet.** The `role` field and
-  `require_roles()` dependency exist, but only a couple of routes actually
-  restrict by role. Extending this is straightforward but not done for
-  every endpoint.
-- **Coverage is 95% on `app/`, not on Docker/CI itself.** The test numbers
-  above were verified by actually running the tools; the Docker build and
-  the GitHub Actions workflow were validated by syntax and by replicating
-  each CI step locally, not by an actual `docker build` (no Docker daemon
-  was available in the environment this was built in) or a real Actions
-  run. Please build/run these once yourself before relying on them.
+- **RBAC is coarse.** Three roles (`admin`, `operator`, `viewer`) are enforced
+  on every write route via `require_roles()`, and non-admins only ever see
+  their own devices. There are no finer-grained permissions (teams, shared
+  devices, per-device grants) and no endpoint to change a user's role — promote
+  an admin directly in the database.
+- **Host stats are a stand-in.** For server-type devices the worker reports
+  `psutil` CPU/memory/disk of the machine *the worker runs on*, not of the
+  monitored host. A real deployment needs an agent on each host pushing to
+  the ingestion endpoint (see Future Improvements).
+- **Coverage is 99% on `app/`, not on Docker/CI itself.** `docker compose up
+  --build` was run locally against real PostgreSQL 16 and Redis 7: beat
+  scheduled the checks, the worker pinged a reachable and an unreachable
+  device, and the unreachable one went `offline` with a critical incident
+  after 3 cycles. The CI workflow builds and smoke-tests the image.
 - **No frontend dashboard.** This repo is the backend platform only.
 
 ---
@@ -438,7 +474,8 @@ production software. Specifically:
 ## Future Improvements
 
 - Alembic migrations + a proper schema versioning strategy
-- Redis pub/sub-backed WebSocket broadcasting for multi-replica deployments
+- Redis pub/sub-backed WebSocket broadcasting, so worker-detected status changes
+  reach clients and multiple API replicas work
 - Per-route RBAC enforcement and an admin-only device management mode
 - A lightweight monitoring agent (rather than reading local `psutil` stats
   as a stand-in) that runs on each monitored host and pushes metrics
